@@ -116,8 +116,8 @@ metadata:
 spec:
   githubConfigUrl: https://github.com/ddellspe-dev
   githubConfigSecret: arc-runner-secret
-  maxRunners: 2
-  minRunners: 0
+  maxRunners: 5
+  minRunners: 1
   listenerTemplate:
     spec:
       nodeSelector:
