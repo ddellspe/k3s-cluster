@@ -80,7 +80,7 @@ The GitHub Actions Runner ScaleSet Controller ([dev-infra/actions-runner/control
   `"Autoscaling runner set version doesn't match the build version. Deleting the resource."`
 
 ### 4. Kubernetes Helper Utilities Alignment
-Manifests executing direct `kubectl` operations (such as [infra/pod-remediator/deployment.yaml](file:///mnt/c/Users/david/workspace/k3s-cluster/infra/pod-remediator/deployment.yaml) and [system-upgrade/cronjob.yaml](file:///mnt/c/Users/david/workspace/k3s-cluster/system-upgrade/cronjob.yaml)) use `alpine/k8s:<version>`.
+Manifests executing direct `kubectl` operations (such as [infra/pod-remediator/deployment.yaml](file:///mnt/c/Users/david/workspace/k3s-cluster/infra/pod-remediator/deployment.yaml), [infra/tls-sync/cronjob.yaml](file:///mnt/c/Users/david/workspace/k3s-cluster/infra/tls-sync/cronjob.yaml), and [system-upgrade/cronjob.yaml](file:///mnt/c/Users/david/workspace/k3s-cluster/system-upgrade/cronjob.yaml)) use `alpine/k8s:<version>`.
 - **Rule**: Track the active Kubernetes version of the cluster nodes (`status.nodeInfo.kubeletVersion`, e.g., `1.37.1`). Do not use outdated kubectl binaries that could lack modern CLI flags or admission schema support.
 
 ### 5. Multi-Architecture Compatibility (ARM64 + AMD64)

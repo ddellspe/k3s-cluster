@@ -4,3 +4,4 @@ kind: Kustomization
 resources:
   - storage
   - pod-remediator
+  - tls-sync

@@ -1,0 +1,84 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tls-sync
+  namespace: kube-system
+spec:
+  concurrencyPolicy: Forbid
+  schedule: "0 * * * *"
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+  suspend: false
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          serviceAccountName: tls-sync
+          restartPolicy: OnFailure
+          containers:
+          - name: syncer
+            image: alpine/k8s:1.37.2
+            imagePullPolicy: IfNotPresent
+            resources:
+              limits:
+                cpu: 50m
+                memory: 64Mi
+              requests:
+                cpu: 10m
+                memory: 16Mi
+            command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+
+              SOURCE_NS="kube-system"
+              SECRET_NAME="ddellspe-tls"
+
+              echo "[$(date -u +%FT%TZ)] [tls-sync] Fetching secrets and ingresses..."
+
+              EXISTING_SECRETS_JSON=$(kubectl get secret -A --field-selector metadata.name="$SECRET_NAME" -o json 2>/dev/null || true)
+              SOURCE_SECRET=$(echo "$EXISTING_SECRETS_JSON" | jq -r --arg ns "$SOURCE_NS" '.items[] | select(.metadata.namespace == $ns)')
+
+              if [ -z "$SOURCE_SECRET" ] || [ "$SOURCE_SECRET" = "null" ]; then
+                echo "[ERROR] Source secret $SOURCE_NS/$SECRET_NAME not found!"
+                exit 1
+              fi
+
+              SOURCE_CRT=$(echo "$SOURCE_SECRET" | jq -r '.data["tls.crt"] // empty')
+              if [ -z "$SOURCE_CRT" ]; then
+                echo "[ERROR] Source secret does not contain tls.crt!"
+                exit 1
+              fi
+
+              SOURCE_CRT_HASH=$(echo "$SOURCE_CRT" | sha256sum | awk '{print $1}')
+              echo "[$(date -u +%FT%TZ)] [tls-sync] Source certificate SHA256: $SOURCE_CRT_HASH"
+
+              TARGET_NAMESPACES=$(kubectl get ingress -A -o json 2>/dev/null | jq -r '
+                .items[] |
+                select((.spec.tls[]?.secretName // "") == "ddellspe-tls") |
+                .metadata.namespace
+              ' | sort -u | grep -v "^${SOURCE_NS}$" || true)
+
+              if [ -z "$TARGET_NAMESPACES" ]; then
+                echo "[$(date -u +%FT%TZ)] [tls-sync] No target namespaces found."
+                exit 0
+              fi
+
+              for NS in $TARGET_NAMESPACES; do
+                TARGET_CRT=$(echo "$EXISTING_SECRETS_JSON" | jq -r --arg ns "$NS" '.items[] | select(.metadata.namespace == $ns) | .data["tls.crt"] // empty')
+                TARGET_CRT_HASH=$(echo "$TARGET_CRT" | sha256sum | awk '{print $1}')
+
+                if [ "$SOURCE_CRT_HASH" = "$TARGET_CRT_HASH" ]; then
+                  echo "[$(date -u +%FT%TZ)] [tls-sync] $NS/$SECRET_NAME is already in sync."
+                else
+                  echo "[$(date -u +%FT%TZ)] [tls-sync] Syncing $SECRET_NAME to namespace $NS..."
+                  echo "$SOURCE_SECRET" | jq --arg ns "$NS" '
+                    .metadata.namespace = $ns |
+                    del(.metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp, .metadata.ownerReferences, .metadata.managedFields)
+                  ' | kubectl apply -f -
+                  echo "[$(date -u +%FT%TZ)] [tls-sync] Successfully synced to $NS."
+                fi
+              done
+
+              echo "[$(date -u +%FT%TZ)] [tls-sync] All namespaces verified."
