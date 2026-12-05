@@ -5,3 +5,4 @@ namespace: kube-system
 
 resources:
   - helmchartconfig.yaml
+  - crd-helmchartconfigs.yaml

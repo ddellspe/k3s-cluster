@@ -1,0 +1,21 @@
+# Workaround for K3s v1.37.3+k3s1 klipper-helm bug where CRD HelmCharts set both
+# takeOwnership: true (which forces serverSide: false) and forceConflicts: true,
+# causing Helm 4 to reject upgrades with:
+# "forceConflicts enabled when serverSideApply disabled".
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik-crd
+  namespace: kube-system
+spec:
+  failurePolicy: retry
+  forceConflicts: false
+---
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: gateway-api-crd
+  namespace: kube-system
+spec:
+  failurePolicy: retry
+  forceConflicts: false
