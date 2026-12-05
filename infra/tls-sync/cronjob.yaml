@@ -17,7 +17,7 @@ spec:
           restartPolicy: OnFailure
           containers:
           - name: syncer
-            image: alpine/k8s:1.37.2
+            image: alpine/k8s:1.37.3
             imagePullPolicy: IfNotPresent
             resources:
               limits:
