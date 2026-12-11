@@ -19,7 +19,7 @@ spec:
         kubernetes.io/hostname: well
       containers:
       - name: litellm-router
-        image: docker.io/litellm/litellm:v1.112.2
+        image: docker.io/litellm/litellm:v1.113.2
         imagePullPolicy: Always
         args:
         - --config

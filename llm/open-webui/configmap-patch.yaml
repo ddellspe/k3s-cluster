@@ -66,20 +66,19 @@ data:
     else:
         print("normalize_openai_edit_image_data_url already patched or pattern changed")
 
-    # 2. In image_edits, forward num_inference_steps, IMAGES_OPENAI_API_PARAMS, and preserve aspect ratio size
+    # 2. In image_edits, forward num_inference_steps, connection params, and preserve aspect ratio size
     TARGET_DATA = "else {'response_format': 'b64_json'}\n                ),\n            }"
-    REPLACEMENT_DATA = "else {'response_format': 'b64_json'}\n                ),\n                'num_inference_steps': getattr(image_config, 'IMAGE_STEPS', 4) or 4,\n                **({} if not getattr(image_config, 'IMAGES_OPENAI_API_PARAMS', None) else image_config.IMAGES_OPENAI_API_PARAMS),\n            }"
+    REPLACEMENT_DATA = "else {'response_format': 'b64_json'}\n                ),\n                'num_inference_steps': (connection_config.get('steps') if 'connection_config' in locals() else getattr(image_config, 'IMAGE_STEPS', None)) or int(__import__('os').getenv('IMAGE_STEPS', '4') or 4),\n                **(connection_config.get('params') or {} if 'connection_config' in locals() else (getattr(image_config, 'IMAGES_OPENAI_API_PARAMS', None) or {})),\n            }"
 
     if TARGET_DATA in content:
         content = content.replace(TARGET_DATA, REPLACEMENT_DATA, 1)
-        print("Successfully patched image_edits to forward num_inference_steps & IMAGES_OPENAI_API_PARAMS")
+        print("Successfully patched image_edits to forward num_inference_steps & params")
     else:
         print("image_edits data block already patched or pattern changed")
 
     # 3. In image_edits, if user did not explicitly supply form_data.size, infer exact dimensions from normalized image
-    TARGET_SIZE_INFER = "url_search_params = ''\n            if image_config.IMAGES_EDIT_OPENAI_API_VERSION:"
-    REPLACEMENT_SIZE_INFER = (
-        "if not form_data.size and files:\n"
+    SIZE_INFER_SNIPPET = (
+        "if not form_data.size and 'size' not in data and files:\n"
         "                try:\n"
         "                    f_io = files[0][1][1]\n"
         "                    f_pos = f_io.tell()\n"
@@ -88,14 +87,17 @@ data:
         "                    f_io.seek(f_pos)\n"
         "                    log.info(f\"Preserving image edit aspect ratio with size: {data['size']}\")\n"
         "                except Exception as _e:\n"
-        "                    log.warning(f\"Failed to infer size from edit image: {_e}\")\n\n"
-        "            url_search_params = ''\n"
-        "            if image_config.IMAGES_EDIT_OPENAI_API_VERSION:"
+        "                    log.warning(f\"Failed to infer size from edit image: {_e}\")\n\n            "
     )
+    TARGET_SIZE_INFER_V14 = "url_search_params = ''\n            if connection_config.get('api_version'):"
+    TARGET_SIZE_INFER_V13 = "url_search_params = ''\n            if image_config.IMAGES_EDIT_OPENAI_API_VERSION:"
 
-    if TARGET_SIZE_INFER in content:
-        content = content.replace(TARGET_SIZE_INFER, REPLACEMENT_SIZE_INFER, 1)
-        print("Successfully patched image_edits to infer size from normalized image")
+    if TARGET_SIZE_INFER_V14 in content:
+        content = content.replace(TARGET_SIZE_INFER_V14, SIZE_INFER_SNIPPET + TARGET_SIZE_INFER_V14, 1)
+        print("Successfully patched image_edits to infer size from normalized image (v0.14+)")
+    elif TARGET_SIZE_INFER_V13 in content:
+        content = content.replace(TARGET_SIZE_INFER_V13, SIZE_INFER_SNIPPET + TARGET_SIZE_INFER_V13, 1)
+        print("Successfully patched image_edits to infer size from normalized image (v0.13)")
     else:
         print("image_edits size inference block already patched or pattern changed")
 

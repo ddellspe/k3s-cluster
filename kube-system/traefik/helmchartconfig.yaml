@@ -6,4 +6,4 @@ metadata:
 spec:
   valuesContent: |-
     image:
-      tag: "3.8.0"
+      tag: "3.8.1"
