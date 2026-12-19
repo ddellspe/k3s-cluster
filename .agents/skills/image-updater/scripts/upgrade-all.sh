@@ -279,13 +279,17 @@ if [ -n "$LATEST_ALPINE_K8S" ] && [ "$CUR_ALPINE_K8S" != "$LATEST_ALPINE_K8S" ];
   if [ "$DRY_RUN" = false ]; then
     sed -i "s|image: alpine/k8s:.*|image: alpine/k8s:${LATEST_ALPINE_K8S}|" infra/pod-remediator/deployment.yaml
     sed -i "s|image: alpine/k8s:.*|image: alpine/k8s:${LATEST_ALPINE_K8S}|" infra/tls-sync/cronjob.yaml
+    sed -i "s|image: alpine/k8s:.*|image: alpine/k8s:${LATEST_ALPINE_K8S}|" infra/storage/watchdog.yaml
     sed -i "s|image: alpine/k8s:.*|image: alpine/k8s:${LATEST_ALPINE_K8S}|" system-upgrade/cronjob.yaml
     kubectl apply -k infra/pod-remediator/
     kubectl rollout status deployment/pod-remediator -n kube-system --timeout=180s
+    kubectl apply -k infra/tls-sync/
+    kubectl apply -f infra/storage/watchdog.yaml
+    kubectl rollout status deployment/warm-storage-watchdog -n kube-system --timeout=180s
     kubectl apply -f system-upgrade/cronjob.yaml
-    MODIFIED_FILES+=("infra/pod-remediator/deployment.yaml" "infra/tls-sync/cronjob.yaml" "system-upgrade/cronjob.yaml")
+    MODIFIED_FILES+=("infra/pod-remediator/deployment.yaml" "infra/tls-sync/cronjob.yaml" "infra/storage/watchdog.yaml" "system-upgrade/cronjob.yaml")
   fi
-  UPDATED_COMPONENTS+=("alpine/k8s (pod-remediator & cronjob): $CUR_ALPINE_K8S -> $LATEST_ALPINE_K8S")
+  UPDATED_COMPONENTS+=("alpine/k8s (pod-remediator, watchdog, tls-sync & cronjob): $CUR_ALPINE_K8S -> $LATEST_ALPINE_K8S")
 fi
 
 # ------------------------------------------------------------------------------
