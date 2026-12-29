@@ -1,0 +1,102 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-muse-glimmer
+  namespace: llm
+  labels:
+    app: llm-muse-glimmer
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: llm-muse-glimmer
+  template:
+    metadata:
+      labels:
+        app: llm-muse-glimmer
+    spec:
+      runtimeClassName: nvidia
+      nodeSelector:
+        gpu.family: blackwell-gb10
+      containers:
+      - name: vllm-muse-glimmer
+        image: docker.io/vllm/vllm-openai:cu135-nightly
+        imagePullPolicy: IfNotPresent
+        command:
+        - /bin/bash
+        - -c
+        - |
+          echo "Starting Muse-Glimmer-1.5-30B-NVFP4 vLLM server on GB10 (port 8000, max-model-len=262144)..."
+          exec vllm serve meta-models/Muse-Glimmer-1.5-30B-NVFP4 \
+            --served-model-name meta/muse-glimmer-1.5 muse-glimmer-1.5 \
+            --trust-remote-code \
+            --host 0.0.0.0 \
+            --port 8000 \
+            --generation-config auto \
+            --gpu-memory-utilization 0.45 \
+            --kv-cache-memory-bytes 8G \
+            --max-model-len 262144 \
+            --kv-cache-dtype nvfp4_swa_fp8 \
+            --tensor-parallel-size 1 \
+            --enable-auto-tool-choice \
+            --tool-call-parser muse_glimmer \
+            --reasoning-parser muse_glimmer
+        env:
+        - name: NVIDIA_DRIVER_CAPABILITIES
+          value: compute,utility
+        - name: HF_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: hf-token-secret
+              key: token
+        ports:
+        - containerPort: 8000
+          name: http
+        startupProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 30
+          periodSeconds: 15
+          failureThreshold: 120
+        readinessProbe:
+          httpGet:
+            path: /v1/models
+            port: 8000
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          periodSeconds: 15
+        volumeMounts:
+        - mountPath: /dev/shm
+          name: dshm
+        - mountPath: /root/.cache/huggingface
+          name: hf-cache
+        - mountPath: /root/.cache/flashinfer
+          name: flashinfer-cache
+        resources:
+          requests:
+            cpu: "4"
+            memory: "28Gi"
+            nvidia.com/gpu: "1"
+          limits:
+            cpu: "16"
+            memory: "56Gi"
+            nvidia.com/gpu: "1"
+      volumes:
+      - name: dshm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 16Gi
+      - name: hf-cache
+        hostPath:
+          path: /var/lib/rancher/k3s/storage/hf-cache
+          type: DirectoryOrCreate
+      - name: flashinfer-cache
+        hostPath:
+          path: /var/lib/rancher/k3s/storage/flashinfer-cache
+          type: DirectoryOrCreate

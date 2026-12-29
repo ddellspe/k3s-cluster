@@ -153,6 +153,11 @@ fetch_dockerhub_traefik() {
     jq -r '.results[].name' 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1
 }
 
+fetch_dockerhub_vllm_cu135_stable() {
+  (curl -4 -s --max-time 10 "https://hub.docker.com/v2/repositories/vllm/vllm-openai/tags?name=cu135&page_size=50" | \
+    jq -r '.results[].name' 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-cu135$' | sort -V | tail -n 1) || true
+}
+
 # ------------------------------------------------------------------------------
 # Audit & Comparison
 # ------------------------------------------------------------------------------
@@ -211,6 +216,20 @@ LATEST_TRAEFIK=$(fetch_dockerhub_traefik)
 CUR_LITELLM=$(grep -oE 'image: docker.io/litellm/litellm:.*' llm/llm-router/deployment.yaml | awk -F: '{print $3}')
 LATEST_LITELLM=$(fetch_github_latest "berriai/litellm")
 
+# 13. NVIDIA Device Plugin (GB10 / still)
+CUR_NVDP=$(grep -oE 'image: nvcr.io/nvidia/k8s-device-plugin:.*' infra/nvidia-device-plugin/daemonset.yaml | awk -F: '{print $3}')
+LATEST_NVDP=$(fetch_github_latest "NVIDIA/k8s-device-plugin")
+
+# 14. vLLM OpenAI CUDA 13.5 (GB10 / still: llm-gemma & llm-muse-glimmer)
+CUR_VLLM_GB10=$(grep -oE 'image: docker.io/vllm/vllm-openai:.*' llm/llm-gemma/deployment.yaml | awk -F: '{print $3}')
+LATEST_VLLM_CU135=$(fetch_dockerhub_vllm_cu135_stable)
+if [ -z "$LATEST_VLLM_CU135" ]; then
+  LATEST_VLLM_CU135="$CUR_VLLM_GB10"
+  VLLM_GB10_NOTE="Awaiting mainline stable cu135"
+else
+  VLLM_GB10_NOTE="Mainline cu135 ready (manual)"
+fi
+
 # Print Status Table
 print_row() {
   local item="$1"
@@ -246,6 +265,8 @@ print_row "System Upgrade Controller" "$CUR_SUC" "$LATEST_SUC" "Node OS/k3s upgr
 print_row "Alpine k8s helper" "$CUR_ALPINE_K8S" "$LATEST_ALPINE_K8S" "Remediator & upgrade cronjob"
 print_row "Traefik (HelmChartConfig)" "$CUR_TRAEFIK" "$LATEST_TRAEFIK" "rancher/mirrored-library-traefik"
 print_row "LiteLLM Router" "$CUR_LITELLM" "$LATEST_LITELLM" "AI gateway & router"
+print_row "NVIDIA Device Plugin (still)" "$CUR_NVDP" "$LATEST_NVDP" "GB10 GPU plugin (>=v0.17.4)"
+print_row "vLLM GB10 (gemma & glimmer)" "$CUR_VLLM_GB10" "$LATEST_VLLM_CU135" "$VLLM_GB10_NOTE"
 echo ""
 
 # Exit early if check only
@@ -459,6 +480,41 @@ if [ -n "$LATEST_LITELLM" ] && [ "$CUR_LITELLM" != "$LATEST_LITELLM" ]; then
 fi
 
 # ------------------------------------------------------------------------------
+# 12. Node Exporter
+# ------------------------------------------------------------------------------
+if [ -n "$LATEST_NODE_EXP" ] && [ "$CUR_NODE_EXP" != "$LATEST_NODE_EXP" ]; then
+  log_step "Updating Node Exporter: $CUR_NODE_EXP -> $LATEST_NODE_EXP"
+  if [ "$DRY_RUN" = false ]; then
+    sed -i "s|image: quay.io/prometheus/node-exporter:.*|image: quay.io/prometheus/node-exporter:${LATEST_NODE_EXP}|" monitoring/node-exporter/daemonset.yaml
+    kubectl apply -k monitoring/node-exporter/
+    kubectl rollout status daemonset/node-exporter -n monitoring --timeout=180s
+    MODIFIED_FILES+=("monitoring/node-exporter/daemonset.yaml")
+  fi
+  UPDATED_COMPONENTS+=("node-exporter: $CUR_NODE_EXP -> $LATEST_NODE_EXP")
+fi
+
+# ------------------------------------------------------------------------------
+# 13. NVIDIA Device Plugin (still / GB10)
+# ------------------------------------------------------------------------------
+if [ -n "$LATEST_NVDP" ] && [ "$CUR_NVDP" != "$LATEST_NVDP" ]; then
+  log_step "Updating NVIDIA Device Plugin: $CUR_NVDP -> $LATEST_NVDP"
+  if [ "$DRY_RUN" = false ]; then
+    sed -i "s|image: nvcr.io/nvidia/k8s-device-plugin:.*|image: nvcr.io/nvidia/k8s-device-plugin:${LATEST_NVDP}|" infra/nvidia-device-plugin/daemonset.yaml
+    kubectl apply -k infra/nvidia-device-plugin/
+    kubectl rollout status daemonset/nvidia-device-plugin-daemonset -n kube-system --timeout=180s
+    MODIFIED_FILES+=("infra/nvidia-device-plugin/daemonset.yaml")
+  fi
+  UPDATED_COMPONENTS+=("nvidia-device-plugin: $CUR_NVDP -> $LATEST_NVDP")
+fi
+
+# ------------------------------------------------------------------------------
+# 14. vLLM GB10 Advisory (manual verification required before cutover)
+# ------------------------------------------------------------------------------
+if [ -n "$LATEST_VLLM_CU135" ] && [ "$CUR_VLLM_GB10" != "$LATEST_VLLM_CU135" ]; then
+  log_warn "Mainline vLLM CUDA 13.5 release detected ($LATEST_VLLM_CU135 vs current $CUR_VLLM_GB10). Verify GB10 NVFP4 & Muse-Glimmer-1.5 compatibility before updating llm-gemma and llm-muse-glimmer."
+fi
+
+# ------------------------------------------------------------------------------
 # Check If Any Updates Occurred
 # ------------------------------------------------------------------------------
 if [ ${#UPDATED_COMPONENTS[@]} -eq 0 ]; then
@@ -511,6 +567,22 @@ if [ "$SKIP_HEALTH" = false ]; then
     log_success "Open-WebUI endpoint reachable (HTTP $OWUI_CODE)"
   else
     log_warn "Open-WebUI endpoint probe returned HTTP $OWUI_CODE"
+  fi
+
+  # Test GB10 vLLM endpoints on still (192.168.2.8)
+  STILL_IP="192.168.2.8"
+  GLIMMER_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "http://${STILL_IP}:30820/health" || true)
+  if [ "$GLIMMER_CODE" = "200" ]; then
+    log_success "Muse-Glimmer-1.5 endpoint on still reachable (HTTP $GLIMMER_CODE)"
+  else
+    log_warn "Muse-Glimmer-1.5 endpoint probe returned HTTP $GLIMMER_CODE"
+  fi
+
+  GEMMA_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "http://${STILL_IP}:30821/health" || true)
+  if [ "$GEMMA_CODE" = "200" ]; then
+    log_success "Gemma 4 NVFP4 endpoint on still reachable (HTTP $GEMMA_CODE)"
+  else
+    log_warn "Gemma 4 NVFP4 endpoint probe returned HTTP $GEMMA_CODE"
   fi
 fi
 

@@ -37,6 +37,11 @@ fetch_dockerhub_traefik() {
     jq -r '.results[].name' 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1
 }
 
+fetch_dockerhub_vllm_cu135_stable() {
+  (curl -4 -s --max-time 10 "https://hub.docker.com/v2/repositories/vllm/vllm-openai/tags?name=cu135&page_size=50" | \
+    jq -r '.results[].name' 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-cu135$' | sort -V | tail -n 1) || true
+}
+
 # 1. Open-WebUI & Playwright
 CUR_OWUI=$(grep -oE 'image: ghcr.io/open-webui/open-webui:.*' llm/open-webui/deployment.yaml | awk -F: '{print $3}')
 LATEST_OWUI=$(fetch_github_latest "open-webui/open-webui")
@@ -87,6 +92,20 @@ LATEST_TRAEFIK=$(fetch_dockerhub_traefik)
 CUR_LITELLM=$(grep -oE 'image: docker.io/litellm/litellm:.*' llm/llm-router/deployment.yaml | awk -F: '{print $3}')
 LATEST_LITELLM=$(fetch_github_latest "berriai/litellm")
 
+# 13. NVIDIA Device Plugin (GB10 / still)
+CUR_NVDP=$(grep -oE 'image: nvcr.io/nvidia/k8s-device-plugin:.*' infra/nvidia-device-plugin/daemonset.yaml | awk -F: '{print $3}')
+LATEST_NVDP=$(fetch_github_latest "NVIDIA/k8s-device-plugin")
+
+# 14. vLLM OpenAI CUDA 13.5 (GB10 / still: llm-gemma & llm-muse-glimmer)
+CUR_VLLM_GB10=$(grep -oE 'image: docker.io/vllm/vllm-openai:.*' llm/llm-gemma/deployment.yaml | awk -F: '{print $3}')
+LATEST_VLLM_CU135=$(fetch_dockerhub_vllm_cu135_stable)
+if [ -z "$LATEST_VLLM_CU135" ]; then
+  LATEST_VLLM_CU135="$CUR_VLLM_GB10"
+  VLLM_GB10_NOTE="Awaiting mainline stable cu135 tag"
+else
+  VLLM_GB10_NOTE="Mainline cu135 available (verify GB10)"
+fi
+
 print_row() {
   local item="$1"
   local cur="$2"
@@ -119,3 +138,5 @@ print_row "System Upgrade Controller" "$CUR_SUC" "$LATEST_SUC" "Patch update"
 print_row "Alpine k8s helper" "$CUR_ALPINE_K8S" "$LATEST_ALPINE_K8S" "Aligns with cluster k8s version"
 print_row "Traefik (HelmChartConfig)" "$CUR_TRAEFIK" "$LATEST_TRAEFIK" "rancher/mirrored-library-traefik"
 print_row "LiteLLM Router" "$CUR_LITELLM" "$LATEST_LITELLM" "AI gateway & router"
+print_row "NVIDIA Device Plugin (still)" "$CUR_NVDP" "$LATEST_NVDP" "Requires >=v0.17.4 for GB10 UMA"
+print_row "vLLM GB10 (gemma & glimmer)" "$CUR_VLLM_GB10" "$LATEST_VLLM_CU135" "$VLLM_GB10_NOTE"

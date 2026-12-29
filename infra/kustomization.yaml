@@ -5,3 +5,4 @@ resources:
   - storage
   - pod-remediator
   - tls-sync
+  - nvidia-device-plugin

@@ -84,13 +84,15 @@ Manifests executing direct `kubectl` operations (such as [infra/pod-remediator/d
 - **Rule**: Track the active Kubernetes version of the cluster nodes (`status.nodeInfo.kubeletVersion`, e.g., `1.37.1`). Do not use outdated kubectl binaries that could lack modern CLI flags or admission schema support.
 
 ### 5. Multi-Architecture Compatibility (ARM64 + AMD64)
-- Nodes `coupe`, `highball`, `rocks` (Raspberry Pi 4) and `well` (Raspberry Pi 5) are `linux/arm64`.
+- Nodes `coupe`, `highball`, `rocks` (Raspberry Pi 4), `well` (Raspberry Pi 5), and `still` (NVIDIA DGX Spark GB10) are `linux/arm64`.
 - Node `distiller` (AMD Strix Halo APU) is `linux/amd64`.
-- Any image running cluster-wide (DaemonSets like `node-exporter`, controller pods, ingress, storage provisioner) or scheduled to worker `well` MUST have multi-architecture OCI manifests supporting both `arm64` and `amd64`.
+- Any image running cluster-wide (DaemonSets like `node-exporter`, controller pods, ingress, storage provisioner) or scheduled to `well` / `still` MUST have multi-architecture OCI manifests supporting `arm64` (and `amd64` where cluster-wide).
 
-### 6. Hardware-Specific ROCm Images (Strix Halo APU)
-- Images like `docker.io/vllm/vllm-omni-rocm` or `vllm-openai-rocm` on `distiller` are built with specific AMD ROCm toolchains compatible with the Strix Halo RDNA 3.5 architecture (GFX1151).
-- **Rule**: Do not blindly update these images to arbitrary tags without empirical ROCm hardware verification.
+### 6. Hardware-Specific GPU Images (`distiller` ROCm & `still` Blackwell GB10)
+- **AMD Strix Halo (`distiller`, `linux/amd64`, GFX1151):** Images like `docker.io/vllm/vllm-omni-rocm` (`llm-flux2`) and `vllm-openai-rocm` (`laya`) are built with specific AMD ROCm toolchains compatible with RDNA 3.5. Do not blindly update without empirical ROCm hardware verification.
+- **NVIDIA DGX Spark GB10 (`still`, `linux/arm64`, SM121 / CUDA 13.5):**
+  - `llm/llm-gemma/deployment.yaml` and `llm/llm-muse-glimmer/deployment.yaml` are unified on `docker.io/vllm/vllm-openai:cu135-nightly` (multi-arch `arm64` + CUDA 13.5). Do **not** switch to plain `:latest` or CUDA 12.x tags—Blackwell `sm_121` NVFP4 and Muse-Glimmer-1.5 (`nvfp4_swa_fp8` KV cache + NVFP4 embedding support) require CUDA 13.5 (`cu135`) and vLLM `>= 0.36`. Migrate both deployments together once a mainline stable `cu135` release is available and verified on `still`.
+  - `infra/nvidia-device-plugin/daemonset.yaml` (`nvcr.io/nvidia/k8s-device-plugin`) **MUST** stay at `v0.17.4+` (currently `v0.19.3`); older releases crash on GB10’s Unified Memory Architecture (`error getting device memory: Not Supported`).
 
 ### 7. Databases
 - PostgreSQL instances (`llm/postgres` and `buyoutyourcoach/postgres`) use `postgres:17-alpine`.

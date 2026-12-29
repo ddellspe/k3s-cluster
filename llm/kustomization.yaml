@@ -9,6 +9,7 @@ resources:
   - playwright
   - searxng
   - llm-gemma
+  - llm-muse-glimmer
   - llm-router
   - laya
   - llm-flux2
