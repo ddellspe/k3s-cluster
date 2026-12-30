@@ -40,6 +40,9 @@ model_list:
       model: hosted_vllm/meta/muse-glimmer-1.5
       api_base: http://llm-muse-glimmer-service.llm:8000/v1
       api_key: "none"
+      extra_body:
+        chat_template_kwargs:
+          reasoning_effort: "medium"
     model_info:
       supports_reasoning: true
       supports_function_calling: true
@@ -50,6 +53,35 @@ model_list:
       model: hosted_vllm/meta/muse-glimmer-1.5
       api_base: http://llm-muse-glimmer-service.llm:8000/v1
       api_key: "none"
+      extra_body:
+        chat_template_kwargs:
+          reasoning_effort: "medium"
+    model_info:
+      supports_reasoning: true
+      supports_function_calling: true
+      supports_vision: true
+
+  - model_name: meta/muse-glimmer-1.5-thinking
+    litellm_params:
+      model: hosted_vllm/meta/muse-glimmer-1.5
+      api_base: http://llm-muse-glimmer-service.llm:8000/v1
+      api_key: "none"
+      extra_body:
+        chat_template_kwargs:
+          reasoning_effort: "xhigh"
+    model_info:
+      supports_reasoning: true
+      supports_function_calling: true
+      supports_vision: true
+
+  - model_name: muse-glimmer-1.5-thinking
+    litellm_params:
+      model: hosted_vllm/meta/muse-glimmer-1.5
+      api_base: http://llm-muse-glimmer-service.llm:8000/v1
+      api_key: "none"
+      extra_body:
+        chat_template_kwargs:
+          reasoning_effort: "xhigh"
     model_info:
       supports_reasoning: true
       supports_function_calling: true
