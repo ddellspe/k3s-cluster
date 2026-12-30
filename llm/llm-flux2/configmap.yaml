@@ -67,29 +67,82 @@ data:
     nvfp4_layer_count = 0
     gen_lock = asyncio.Lock()
 
-    # Prometheus metrics
+    # Prometheus metrics — native vllm_omni:* schema for Grafana "vLLM Monitoring - V2"
+    OMNI_RUNNING = Gauge(
+        "vllm_omni:num_requests_running", "Number of diffusion requests currently running", ["model_name"]
+    )
+    OMNI_WAITING = Gauge(
+        "vllm_omni:num_requests_waiting", "Number of diffusion requests waiting in queue", ["model_name"]
+    )
+    OMNI_REQUESTS_SUCCESS = Counter(
+        "vllm_omni:requests_success", "Total completed diffusion requests", ["model_name", "finished_reason"]
+    )
+    OMNI_E2E_LATENCY = Histogram(
+        "vllm_omni:e2e_request_latency_s",
+        "End-to-end diffusion request latency in seconds",
+        ["model_name"],
+        buckets=(1, 5, 10, 20, 30, 45, 60, 90, 120, 180, 240, 300),
+    )
+    OMNI_QUEUE_WAIT = Histogram(
+        "vllm_omni:request_queue_wait_s",
+        "Queue wait time before diffusion execution starts in seconds",
+        ["model_name"],
+        buckets=(0.001, 0.01, 0.05, 0.1, 0.5, 1, 5, 15, 30, 60, 120, 300),
+    )
+    OMNI_IMAGE_COUNT = Counter(
+        "vllm_omni:image_count", "Total number of images generated/edited", ["model_name"]
+    )
+    OMNI_PREPROCESS_S = Histogram(
+        "vllm_omni:diffusion_preprocess_s",
+        "Prompt encoding and preprocessing duration in seconds",
+        ["model_name"],
+        buckets=(0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 40),
+    )
+    OMNI_EXEC_S = Histogram(
+        "vllm_omni:diffusion_exec_s",
+        "Total DiT denoising execution duration in seconds",
+        ["model_name"],
+        buckets=(1, 5, 10, 20, 30, 45, 60, 90, 120, 180, 240, 300),
+    )
+    OMNI_POSTPROCESS_S = Histogram(
+        "vllm_omni:diffusion_postprocess_s",
+        "VAE decode and image postprocessing duration in seconds",
+        ["model_name"],
+        buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 40),
+    )
+    OMNI_STEP_LATENCY_GAUGE = Gauge(
+        "vllm_omni:denoise_step_latency_s",
+        "Most recent per-step DiT denoising latency in seconds",
+        ["model_name"],
+    )
+    OMNI_STEP_LATENCY_HIST = Histogram(
+        "vllm_omni:diffusion_exec_per_step_s",
+        "Per-step DiT denoising latency in seconds",
+        ["model_name"],
+        buckets=(0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 10.0),
+    )
+
+    # Extra GB10 / NVFP4 hardware gauges
     FLUX2_MODEL_LOADED = Gauge("flux2_model_loaded", "Whether FLUX.2-dev pipeline is loaded (1=ready, 0=loading)")
     FLUX2_NVFP4_LAYERS = Gauge("flux2_nvfp4_layers", "Number of active native Blackwell NVFP4 linear layers")
     FLUX2_CUDA_ALLOC_BYTES = Gauge("flux2_cuda_memory_allocated_bytes", "Current CUDA memory allocated in bytes")
     FLUX2_CUDA_RESERVED_BYTES = Gauge("flux2_cuda_memory_reserved_bytes", "Current CUDA memory reserved in bytes")
     FLUX2_CUDA_PEAK_BYTES = Gauge("flux2_cuda_peak_allocated_bytes", "Peak CUDA memory allocated during last request")
-    FLUX2_IN_FLIGHT = Gauge("flux2_requests_in_flight", "Number of image requests currently running", ["endpoint"])
-    FLUX2_REQUESTS_TOTAL = Counter(
-        "flux2_requests_total", "Total FLUX.2 image requests", ["endpoint", "status", "model"]
-    )
-    FLUX2_IMAGES_TOTAL = Counter(
-        "flux2_images_generated_total", "Total images generated/edited", ["endpoint", "model"]
-    )
     FLUX2_PIXELS_TOTAL = Counter(
-        "flux2_pixels_generated_total", "Total pixels generated/edited", ["endpoint", "model"]
+        "flux2_pixels_generated_total", "Total pixels generated/edited", ["endpoint", "model_name"]
     )
-    FLUX2_REQUEST_DURATION = Histogram(
-        "flux2_request_duration_seconds",
-        "End-to-end duration of FLUX.2 image generation/edit requests in seconds",
-        ["endpoint", "model"],
-        buckets=(5, 10, 20, 30, 45, 60, 90, 120, 180, 240, 300),
-    )
+
+    # Pre-initialize labeled series so Grafana $model_name dropdown populates immediately
+    OMNI_RUNNING.labels(model_name=SERVED_NAME).set(0)
+    OMNI_WAITING.labels(model_name=SERVED_NAME).set(0)
+    OMNI_STEP_LATENCY_GAUGE.labels(model_name=SERVED_NAME).set(0)
+    OMNI_REQUESTS_SUCCESS.labels(model_name=SERVED_NAME, finished_reason="stop")
+    OMNI_REQUESTS_SUCCESS.labels(model_name=SERVED_NAME, finished_reason="abort")
+    OMNI_IMAGE_COUNT.labels(model_name=SERVED_NAME)
     FLUX2_MODEL_LOADED.set(0)
+
+    # Per-request stage timing state (single-flight under gen_lock)
+    _stage_timing = {"t_dit_first": None, "t_step_start": None, "t_dit_last": None, "step_dts": []}
 
 
     class ImageGenRequest(BaseModel):
@@ -270,6 +323,27 @@ data:
             tokenizer=tokenizer,
             transformer=transformer,
         )
+
+        # Register lightweight timing hooks on transformer for exact stage & per-step metrics
+        def _on_dit_pre(_mod, _args):
+            now = time.perf_counter()
+            if _stage_timing["t_dit_first"] is None:
+                _stage_timing["t_dit_first"] = now
+            _stage_timing["t_step_start"] = now
+
+        def _on_dit_post(_mod, _args, _out):
+            torch.cuda.synchronize()
+            now = time.perf_counter()
+            _stage_timing["t_dit_last"] = now
+            if _stage_timing["t_step_start"] is not None:
+                dt_step = now - _stage_timing["t_step_start"]
+                _stage_timing["step_dts"].append(dt_step)
+                OMNI_STEP_LATENCY_GAUGE.labels(model_name=SERVED_NAME).set(dt_step)
+                OMNI_STEP_LATENCY_HIST.labels(model_name=SERVED_NAME).observe(dt_step)
+
+        pipe.transformer.register_forward_pre_hook(_on_dit_pre)
+        pipe.transformer.register_forward_hook(_on_dit_post)
+
         alloc_gb = torch.cuda.memory_allocated() / 1024**3
         res_gb = torch.cuda.memory_reserved() / 1024**3
         FLUX2_NVFP4_LAYERS.set(nvfp4_layer_count)
@@ -318,6 +392,22 @@ data:
         }
 
 
+    def _record_stage_metrics(endpoint: str, t_exec_start: float, t_exec_end: float, n_imgs: int, w: int, h: int, peak: int):
+        t_first = _stage_timing["t_dit_first"]
+        t_last = _stage_timing["t_dit_last"]
+        if t_first is not None and t_last is not None:
+            preprocess_s = max(0.0, t_first - t_exec_start)
+            exec_s = max(0.0, t_last - t_first)
+            postprocess_s = max(0.0, t_exec_end - t_last)
+            OMNI_PREPROCESS_S.labels(model_name=SERVED_NAME).observe(preprocess_s)
+            OMNI_EXEC_S.labels(model_name=SERVED_NAME).observe(exec_s)
+            OMNI_POSTPROCESS_S.labels(model_name=SERVED_NAME).observe(postprocess_s)
+        OMNI_IMAGE_COUNT.labels(model_name=SERVED_NAME).inc(n_imgs)
+        OMNI_REQUESTS_SUCCESS.labels(model_name=SERVED_NAME, finished_reason="stop").inc()
+        FLUX2_PIXELS_TOTAL.labels(endpoint=endpoint, model_name=SERVED_NAME).inc(n_imgs * w * h)
+        FLUX2_CUDA_PEAK_BYTES.set(peak)
+
+
     @app.post("/v1/images/generations")
     async def generate_image(req: ImageGenRequest):
         if pipe is None:
@@ -325,51 +415,64 @@ data:
         w, h = parse_size(req.size)
         steps = req.num_inference_steps or DEFAULT_STEPS
         guidance = req.guidance_scale if req.guidance_scale is not None else DEFAULT_GUIDANCE
-        async with gen_lock:
-            FLUX2_IN_FLIGHT.labels(endpoint="generations").inc()
-            t0 = time.perf_counter()
-            try:
-                def _run():
-                    torch.cuda.reset_peak_memory_stats()
-                    gen = torch.Generator(device="cuda")
-                    if req.seed is not None:
-                        gen.manual_seed(req.seed)
-                    with torch.inference_mode():
-                        out = pipe(
-                            prompt=req.prompt,
-                            width=w,
-                            height=h,
-                            num_inference_steps=steps,
-                            guidance_scale=guidance,
-                            num_images_per_prompt=max(1, min(req.n, 4)),
-                            generator=gen,
-                        )
-                    imgs = out.images
-                    peak = torch.cuda.max_memory_allocated()
-                    torch.cuda.empty_cache()
-                    return imgs, peak
 
-                images, peak = await asyncio.to_thread(_run)
-                dt = time.perf_counter() - t0
-                FLUX2_REQUESTS_TOTAL.labels(endpoint="generations", status="ok", model=SERVED_NAME).inc()
-                FLUX2_IMAGES_TOTAL.labels(endpoint="generations", model=SERVED_NAME).inc(len(images))
-                FLUX2_PIXELS_TOTAL.labels(endpoint="generations", model=SERVED_NAME).inc(len(images) * w * h)
-                FLUX2_REQUEST_DURATION.labels(endpoint="generations", model=SERVED_NAME).observe(dt)
-                FLUX2_CUDA_PEAK_BYTES.set(peak)
-                print(
-                    f"Generated {len(images)}x {w}x{h} ({steps} steps) in {dt:.2f}s | "
-                    f"peak_alloc={peak/1024**3:.2f} GiB",
-                    flush=True,
-                )
-                return {
-                    "created": int(time.time()),
-                    "data": [{"b64_json": encode_png(im)} for im in images],
-                }
-            except Exception:
-                FLUX2_REQUESTS_TOTAL.labels(endpoint="generations", status="error", model=SERVED_NAME).inc()
-                raise
-            finally:
-                FLUX2_IN_FLIGHT.labels(endpoint="generations").dec()
+        t_arrive = time.perf_counter()
+        OMNI_WAITING.labels(model_name=SERVED_NAME).inc()
+        try:
+            await gen_lock.acquire()
+        except Exception:
+            OMNI_WAITING.labels(model_name=SERVED_NAME).dec()
+            raise
+        OMNI_WAITING.labels(model_name=SERVED_NAME).dec()
+        OMNI_RUNNING.labels(model_name=SERVED_NAME).inc()
+        t_exec_start = time.perf_counter()
+        OMNI_QUEUE_WAIT.labels(model_name=SERVED_NAME).observe(t_exec_start - t_arrive)
+        _stage_timing["t_dit_first"] = None
+        _stage_timing["t_step_start"] = None
+        _stage_timing["t_dit_last"] = None
+        _stage_timing["step_dts"] = []
+
+        try:
+            def _run():
+                torch.cuda.reset_peak_memory_stats()
+                gen = torch.Generator(device="cuda")
+                if req.seed is not None:
+                    gen.manual_seed(req.seed)
+                with torch.inference_mode():
+                    out = pipe(
+                        prompt=req.prompt,
+                        width=w,
+                        height=h,
+                        num_inference_steps=steps,
+                        guidance_scale=guidance,
+                        num_images_per_prompt=max(1, min(req.n, 4)),
+                        generator=gen,
+                    )
+                imgs = out.images
+                peak = torch.cuda.max_memory_allocated()
+                torch.cuda.empty_cache()
+                return imgs, peak
+
+            images, peak = await asyncio.to_thread(_run)
+            t_exec_end = time.perf_counter()
+            dt = t_exec_end - t_arrive
+            OMNI_E2E_LATENCY.labels(model_name=SERVED_NAME).observe(dt)
+            _record_stage_metrics("generations", t_exec_start, t_exec_end, len(images), w, h, peak)
+            print(
+                f"Generated {len(images)}x {w}x{h} ({steps} steps) in {dt:.2f}s | "
+                f"peak_alloc={peak/1024**3:.2f} GiB",
+                flush=True,
+            )
+            return {
+                "created": int(time.time()),
+                "data": [{"b64_json": encode_png(im)} for im in images],
+            }
+        except Exception:
+            OMNI_REQUESTS_SUCCESS.labels(model_name=SERVED_NAME, finished_reason="abort").inc()
+            raise
+        finally:
+            OMNI_RUNNING.labels(model_name=SERVED_NAME).dec()
+            gen_lock.release()
 
 
     @app.post("/v1/images/edits")
@@ -406,52 +509,64 @@ data:
 
         img_input = src_images[0] if len(src_images) == 1 else src_images
 
-        async with gen_lock:
-            FLUX2_IN_FLIGHT.labels(endpoint="edits").inc()
-            t0 = time.perf_counter()
-            try:
-                def _run():
-                    torch.cuda.reset_peak_memory_stats()
-                    gen = torch.Generator(device="cuda")
-                    if seed is not None:
-                        gen.manual_seed(seed)
-                    with torch.inference_mode():
-                        out = pipe(
-                            prompt=prompt,
-                            image=img_input,
-                            width=w,
-                            height=h,
-                            num_inference_steps=steps,
-                            guidance_scale=guidance,
-                            num_images_per_prompt=n,
-                            generator=gen,
-                        )
-                    imgs = out.images
-                    peak = torch.cuda.max_memory_allocated()
-                    torch.cuda.empty_cache()
-                    return imgs, peak
+        t_arrive = time.perf_counter()
+        OMNI_WAITING.labels(model_name=SERVED_NAME).inc()
+        try:
+            await gen_lock.acquire()
+        except Exception:
+            OMNI_WAITING.labels(model_name=SERVED_NAME).dec()
+            raise
+        OMNI_WAITING.labels(model_name=SERVED_NAME).dec()
+        OMNI_RUNNING.labels(model_name=SERVED_NAME).inc()
+        t_exec_start = time.perf_counter()
+        OMNI_QUEUE_WAIT.labels(model_name=SERVED_NAME).observe(t_exec_start - t_arrive)
+        _stage_timing["t_dit_first"] = None
+        _stage_timing["t_step_start"] = None
+        _stage_timing["t_dit_last"] = None
+        _stage_timing["step_dts"] = []
 
-                images, peak = await asyncio.to_thread(_run)
-                dt = time.perf_counter() - t0
-                FLUX2_REQUESTS_TOTAL.labels(endpoint="edits", status="ok", model=SERVED_NAME).inc()
-                FLUX2_IMAGES_TOTAL.labels(endpoint="edits", model=SERVED_NAME).inc(len(images))
-                FLUX2_PIXELS_TOTAL.labels(endpoint="edits", model=SERVED_NAME).inc(len(images) * w * h)
-                FLUX2_REQUEST_DURATION.labels(endpoint="edits", model=SERVED_NAME).observe(dt)
-                FLUX2_CUDA_PEAK_BYTES.set(peak)
-                print(
-                    f"Edited {len(images)}x {w}x{h} ({steps} steps, {len(src_images)} ref img) in {dt:.2f}s | "
-                    f"peak_alloc={peak/1024**3:.2f} GiB",
-                    flush=True,
-                )
-                return {
-                    "created": int(time.time()),
-                    "data": [{"b64_json": encode_png(im)} for im in images],
-                }
-            except Exception:
-                FLUX2_REQUESTS_TOTAL.labels(endpoint="edits", status="error", model=SERVED_NAME).inc()
-                raise
-            finally:
-                FLUX2_IN_FLIGHT.labels(endpoint="edits").dec()
+        try:
+            def _run():
+                torch.cuda.reset_peak_memory_stats()
+                gen = torch.Generator(device="cuda")
+                if seed is not None:
+                    gen.manual_seed(seed)
+                with torch.inference_mode():
+                    out = pipe(
+                        prompt=prompt,
+                        image=img_input,
+                        width=w,
+                        height=h,
+                        num_inference_steps=steps,
+                        guidance_scale=guidance,
+                        num_images_per_prompt=n,
+                        generator=gen,
+                    )
+                imgs = out.images
+                peak = torch.cuda.max_memory_allocated()
+                torch.cuda.empty_cache()
+                return imgs, peak
+
+            images, peak = await asyncio.to_thread(_run)
+            t_exec_end = time.perf_counter()
+            dt = t_exec_end - t_arrive
+            OMNI_E2E_LATENCY.labels(model_name=SERVED_NAME).observe(dt)
+            _record_stage_metrics("edits", t_exec_start, t_exec_end, len(images), w, h, peak)
+            print(
+                f"Edited {len(images)}x {w}x{h} ({steps} steps, {len(src_images)} ref img) in {dt:.2f}s | "
+                f"peak_alloc={peak/1024**3:.2f} GiB",
+                flush=True,
+            )
+            return {
+                "created": int(time.time()),
+                "data": [{"b64_json": encode_png(im)} for im in images],
+            }
+        except Exception:
+            OMNI_REQUESTS_SUCCESS.labels(model_name=SERVED_NAME, finished_reason="abort").inc()
+            raise
+        finally:
+            OMNI_RUNNING.labels(model_name=SERVED_NAME).dec()
+            gen_lock.release()
 
 
     if __name__ == "__main__":
