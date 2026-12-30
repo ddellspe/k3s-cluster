@@ -45,10 +45,15 @@ scrape_configs:
           instance: 'llm-gemma26b'
           model: 'google/gemma-4-26B-A4B-it'
           app: 'llm-gemma26b'
+      - targets: ['llm-muse-glimmer-service.llm:8000']
+        labels:
+          instance: 'llm-muse-glimmer'
+          model: 'meta/muse-glimmer-1.5'
+          app: 'llm-muse-glimmer'
       - targets: ['llm-flux2-service.llm:8000']
         labels:
           instance: 'llm-flux2'
-          model: 'black-forest-labs/FLUX.2-klein-9B'
+          model: 'black-forest-labs/FLUX.2-dev'
           app: 'llm-flux2'
 
   - job_name: 'docker'
