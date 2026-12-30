@@ -584,6 +584,13 @@ if [ "$SKIP_HEALTH" = false ]; then
   else
     log_warn "Gemma 4 NVFP4 endpoint probe returned HTTP $GEMMA_CODE"
   fi
+
+  FLUX2_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "http://${STILL_IP}:30810/health" || true)
+  if [ "$FLUX2_CODE" = "200" ]; then
+    log_success "FLUX.2-dev NVFP4 endpoint on still reachable (HTTP $FLUX2_CODE)"
+  else
+    log_warn "FLUX.2-dev NVFP4 endpoint probe returned HTTP $FLUX2_CODE"
+  fi
 fi
 
 # ------------------------------------------------------------------------------

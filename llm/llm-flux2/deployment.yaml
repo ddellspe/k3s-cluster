@@ -17,30 +17,37 @@ spec:
       labels:
         app: llm-flux2
     spec:
+      runtimeClassName: nvidia
       nodeSelector:
-        gpu.family: strix-halo
+        gpu.family: blackwell-gb10
       containers:
       - name: vllm-flux2
-        image: docker.io/vllm/vllm-omni-rocm:v0.28.0
+        image: docker.io/vllm/vllm-omni:latest
         imagePullPolicy: IfNotPresent
         command:
         - /bin/bash
         - -c
         - |
-          echo "Starting FLUX.2 Klein 9B on vLLM-Omni ROCm..."
-          sed -i 's/50 if req.sampling_params.num_inference_steps is None/4 if req.sampling_params.num_inference_steps is None/g' /usr/local/lib/python3.12/dist-packages/vllm_omni/diffusion/models/flux2_klein/pipeline_flux2_klein.py || true
-          exec python3 -m vllm_omni.entrypoints.cli.main serve black-forest-labs/FLUX.2-klein-9B \
-            --omni \
-            --host 0.0.0.0 \
-            --port 8000 \
-            --enforce-eager
+          set -e
+          python3 -c "import bitsandbytes, accelerate" 2>/dev/null || pip install --no-cache-dir bitsandbytes accelerate
+          exec python3 /app/server.py
         env:
-        - name: HSA_OVERRIDE_GFX_VERSION
-          value: "11.5.1"
-        - name: HIP_VISIBLE_DEVICES
-          value: "0"
-        - name: VLLM_TARGET_DEVICE
-          value: "rocm"
+        - name: NVIDIA_DRIVER_CAPABILITIES
+          value: "compute,utility"
+        - name: HF_DEACTIVATE_ASYNC_LOAD
+          value: "1"
+        - name: MODEL_ID
+          value: "diffusers/FLUX.2-dev-bnb-4bit"
+        - name: TRANSFORMER_REPO
+          value: "black-forest-labs/FLUX.2-dev-NVFP4"
+        - name: TRANSFORMER_FILE
+          value: "flux2-dev-nvfp4.safetensors"
+        - name: SERVED_MODEL_NAME
+          value: "black-forest-labs/FLUX.2-dev"
+        - name: DEFAULT_STEPS
+          value: "28"
+        - name: DEFAULT_GUIDANCE
+          value: "4.0"
         - name: HF_TOKEN
           valueFrom:
             secretKeyRef:
@@ -54,9 +61,9 @@ spec:
             path: /health
             port: 8000
           initialDelaySeconds: 30
-          periodSeconds: 10
+          periodSeconds: 15
           timeoutSeconds: 5
-          failureThreshold: 60
+          failureThreshold: 120
         readinessProbe:
           httpGet:
             path: /health
@@ -71,36 +78,32 @@ spec:
           periodSeconds: 20
           timeoutSeconds: 10
           failureThreshold: 6
-        securityContext:
-          privileged: true
         volumeMounts:
         - mountPath: /dev/shm
           name: dshm
-        - mountPath: /dev/kfd
-          name: dev-kfd
-        - mountPath: /dev/dri
-          name: dev-dri
         - mountPath: /root/.cache/huggingface
           name: hf-cache
+        - mountPath: /app/server.py
+          name: server-script
+          subPath: server.py
         resources:
           requests:
-            cpu: "4"
-            memory: "16Gi"
+            cpu: "2"
+            memory: "24Gi"
+            nvidia.com/gpu: "1"
           limits:
-            cpu: "16"
-            memory: "48Gi"
+            cpu: "8"
+            memory: "44Gi"
+            nvidia.com/gpu: "1"
       volumes:
       - name: dshm
         emptyDir:
           medium: Memory
           sizeLimit: 8Gi
-      - name: dev-kfd
-        hostPath:
-          path: /dev/kfd
-      - name: dev-dri
-        hostPath:
-          path: /dev/dri
       - name: hf-cache
         hostPath:
           path: /var/lib/rancher/k3s/storage/hf-cache
           type: DirectoryOrCreate
+      - name: server-script
+        configMap:
+          name: llm-flux2-server

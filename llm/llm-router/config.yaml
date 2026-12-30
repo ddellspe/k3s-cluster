@@ -55,9 +55,34 @@ model_list:
       supports_function_calling: true
       supports_vision: true
 
+  - model_name: black-forest-labs/FLUX.2-dev
+    litellm_params:
+      model: openai/black-forest-labs/FLUX.2-dev
+      api_base: http://llm-flux2-service.llm:8000/v1
+      api_key: "dummy"
+    model_info:
+      mode: image_generation
+
+  - model_name: black-forest-labs/FLUX.2-dev-NVFP4
+    litellm_params:
+      model: openai/black-forest-labs/FLUX.2-dev
+      api_base: http://llm-flux2-service.llm:8000/v1
+      api_key: "dummy"
+    model_info:
+      mode: image_generation
+
+  - model_name: flux-2-dev
+    litellm_params:
+      model: openai/black-forest-labs/FLUX.2-dev
+      api_base: http://llm-flux2-service.llm:8000/v1
+      api_key: "dummy"
+    model_info:
+      mode: image_generation
+
+  # Backwards-compatibility aliases routed to FLUX.2-dev on still
   - model_name: black-forest-labs/FLUX.2-klein-9B
     litellm_params:
-      model: openai/black-forest-labs/FLUX.2-klein-9B
+      model: openai/black-forest-labs/FLUX.2-dev
       api_base: http://llm-flux2-service.llm:8000/v1
       api_key: "dummy"
     model_info:
@@ -65,7 +90,7 @@ model_list:
 
   - model_name: black-forest-labs/FLUX.2-klein-4B
     litellm_params:
-      model: openai/black-forest-labs/FLUX.2-klein-9B
+      model: openai/black-forest-labs/FLUX.2-dev
       api_base: http://llm-flux2-service.llm:8000/v1
       api_key: "dummy"
     model_info:
@@ -73,7 +98,7 @@ model_list:
 
   - model_name: flux-2-klein
     litellm_params:
-      model: openai/black-forest-labs/FLUX.2-klein-9B
+      model: openai/black-forest-labs/FLUX.2-dev
       api_base: http://llm-flux2-service.llm:8000/v1
       api_key: "dummy"
     model_info:
